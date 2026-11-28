@@ -1,0 +1,233 @@
+name: Drill
+
+# Manual only. Starts the kept managed instance (free offer; about twenty
+# minutes), builds the source estate on a SQL Server container on the runner,
+# moves it by backup and restore through Blob Storage, measures what survived,
+# tries the same features on a Basic Azure SQL Database (about a cent), then
+# cleans everything up and stops the instance whether or not anything failed.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: instance
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_VERSION: "1.16.3"
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  RG: rg-sqlmi-lab
+  TF_VAR_deployer_name: ${{ vars.DEPLOYER_NAME }}
+  CONTAINER_URL: https://${{ vars.BACKUP_ACCOUNT }}.blob.core.windows.net/backups
+  PREFIX: run-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  drill:
+    name: Restore to the managed instance, measure, clean up, stop
+    runs-on: ubuntu-latest
+    environment: lab
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Mask identifiers
+        run: |
+          echo "::add-mask::${{ secrets.AZURE_TENANT_ID }}"
+          echo "::add-mask::${{ secrets.AZURE_CLIENT_ID }}"
+          echo "::add-mask::${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install the SqlServer module and build the CLR assembly
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module SqlServer -MinimumVersion 22.2.0 -Force -AllowClobber
+          dotnet build clr/RegexTools -c Release -nologo
+          if ($LASTEXITCODE) { throw 'The CLR assembly did not build.' }
+
+      - name: Find the runner address
+        id: ip
+        run: |
+          set -euo pipefail
+          addr=$(curl -sS --fail https://api.ipify.org)
+          echo "::add-mask::$addr"
+          echo "addr=$addr" >> "$GITHUB_OUTPUT"
+
+      # Opens the instance's public endpoint and the SQL Database firewall to
+      # this runner only, and creates the Basic comparison database.
+      - name: Open access for this run
+        id: open
+        env:
+          TF_VAR_runner_ip: ${{ steps.ip.outputs.addr }}
+          TF_VAR_comparison_database: "true"
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra init -input=false \
+            -backend-config="resource_group_name=rg-sqlmi-tfstate" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_ACCOUNT }}" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=infra.tfstate"
+          terraform -chdir=infra apply -input=false -auto-approve
+          {
+            echo "sqldb_server=$(terraform -chdir=infra output -raw comparison_server_fqdn)"
+            echo "sqldb_name=$(terraform -chdir=infra output -raw comparison_database)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Start the managed instance
+        id: mi
+        run: ./scripts/Set-InstanceState.sh start
+
+      - name: Start the source SQL Server
+        run: |
+          set -euo pipefail
+          SA_PASSWORD="$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c 30)aA1!"
+          echo "::add-mask::$SA_PASSWORD"
+          echo "SA_PASSWORD=$SA_PASSWORD" >> "$GITHUB_ENV"
+          docker run -d --name src -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$SA_PASSWORD" \
+            -e MSSQL_AGENT_ENABLED=true -e MSSQL_PID=Developer -p 14331:1433 \
+            mcr.microsoft.com/mssql/server:2022-latest >/dev/null
+          for i in $(seq 1 60); do
+            if docker exec src /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -C -Q "SELECT 1" >/dev/null 2>&1; then
+              echo "source ready"; exit 0
+            fi
+            sleep 2
+          done
+          docker logs src | tail -20
+          exit 1
+
+      - name: Build the source estate
+        shell: pwsh
+        run: |
+          $cred = [pscredential]::new('sa', (ConvertTo-SecureString $env:SA_PASSWORD -AsPlainText -Force))
+          ./scripts/Initialize-SourceEstate.ps1 -Server 'localhost,14331' -Credential $cred
+
+      # A user delegation SAS: signed by this run's Entra identity, scoped to
+      # the backups container, gone in two hours. Shared keys are disabled on
+      # the account, so no other kind of SAS can exist.
+      - name: Mint a SAS for the backups
+        run: |
+          set -euo pipefail
+          expiry=$(date -u -d '+2 hours' +%Y-%m-%dT%H:%MZ)
+          sas=$(az storage container generate-sas --account-name "${{ vars.BACKUP_ACCOUNT }}" \
+            --name backups --permissions rwdl --expiry "$expiry" \
+            --auth-mode login --as-user --https-only -o tsv)
+          echo "::add-mask::$sas"
+          echo "BACKUP_SAS=$sas" >> "$GITHUB_ENV"
+
+      - name: Back up the source to Blob Storage
+        shell: pwsh
+        run: |
+          $cred = [pscredential]::new('sa', (ConvertTo-SecureString $env:SA_PASSWORD -AsPlainText -Force))
+          ./scripts/Backup-SourceDatabase.ps1 -Server 'localhost,14331' -Credential $cred -Mode Url `
+            -ContainerUrl $env:CONTAINER_URL -Prefix $env:PREFIX
+
+      - name: Refresh the Azure CLI sign-in
+        run: ./scripts/az-login.sh
+
+      - name: Restore onto the managed instance and measure
+        shell: pwsh
+        env:
+          MI_NAME: ${{ steps.mi.outputs.name }}
+          MI_FQDN: ${{ steps.mi.outputs.fqdn }}
+        run: |
+          # The runner reaches the instance's public endpoint on 3342. The
+          # instance's linked server loops back to its own private host name.
+          $public = $env:MI_FQDN -replace "^$([regex]::Escape($env:MI_NAME))\.", "$($env:MI_NAME).public."
+          ./scripts/Invoke-RestoreDrill.ps1 -Target managed-instance -Server "tcp:$public,3342" -Mode Url `
+            -ContainerUrl $env:CONTAINER_URL -Prefix $env:PREFIX `
+            -LinkedDataSource $env:MI_FQDN -LinkedProviderString 'Encrypt=yes'
+
+      - name: Try the same features on Azure SQL Database
+        if: always() && steps.open.outcome == 'success'
+        shell: pwsh
+        run: >-
+          ./scripts/Measure-SqlDatabaseRefusal.ps1
+          -Server '${{ steps.open.outputs.sqldb_server }}' -Database '${{ steps.open.outputs.sqldb_name }}'
+
+      - name: Grade
+        if: always() && steps.mi.outcome == 'success'
+        shell: pwsh
+        run: ./scripts/Measure-Drill.ps1 -Target managed-instance
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: drill-evidence
+          path: out/*.json
+          if-no-files-found: warn
+
+      # ------------------------------------------------------------ clean up
+      # Everything below runs whatever happened above. The instance is free,
+      # but its hours are not unlimited, and the comparison database bills.
+
+      - name: Refresh the Azure CLI sign-in
+        if: always()
+        run: ./scripts/az-login.sh
+
+      - name: Empty the managed instance
+        if: always() && steps.mi.outcome == 'success'
+        shell: pwsh
+        env:
+          MI_NAME: ${{ steps.mi.outputs.name }}
+          MI_FQDN: ${{ steps.mi.outputs.fqdn }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/SqlLab.ps1
+          $public = $env:MI_FQDN -replace "^$([regex]::Escape($env:MI_NAME))\.", "$($env:MI_NAME).public."
+          $conn = Open-LabConnection -Server "tcp:$public,3342" -UseEntra
+          try {
+            [void](Invoke-LabSql -Connection $conn -TimeoutSeconds 1800 -Script (Get-Content sql/90-remove-lab-objects.sql -Raw))
+            [void](Invoke-LabSql -Connection $conn -Script "IF EXISTS (SELECT 1 FROM sys.credentials WHERE name = N'$env:CONTAINER_URL') DROP CREDENTIAL [$env:CONTAINER_URL];")
+            $left = Test-CleanSlate -Inventory (Get-LabInventory -Connection $conn)
+            if (-not $left.Clean) { throw "The instance still holds: $($left.Leftovers -join ', ')" }
+            Write-Status 'The managed instance holds nothing from this run.'
+          }
+          finally { $conn.Dispose() }
+
+      - name: Delete this run's backups
+        if: always()
+        run: |
+          set -euo pipefail
+          az storage blob delete-batch --account-name "${{ vars.BACKUP_ACCOUNT }}" --source backups \
+            --pattern "$PREFIX/*" --auth-mode login --output none
+          left=$(az storage blob list --account-name "${{ vars.BACKUP_ACCOUNT }}" --container-name backups \
+            --prefix "$PREFIX/" --auth-mode login --query "length(@)" -o tsv)
+          if [ "$left" != "0" ]; then echo "::error::$left backup blob(s) remain under $PREFIX/."; exit 1; fi
+
+      - name: Close access and drop the comparison database
+        if: always()
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra init -input=false \
+            -backend-config="resource_group_name=rg-sqlmi-tfstate" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_ACCOUNT }}" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=infra.tfstate" >/dev/null
+          terraform -chdir=infra apply -input=false -auto-approve
+
+      - name: Stop the managed instance
+        if: always()
+        run: ./scripts/Set-InstanceState.sh stop
+
+      # Terraform's exit code is a claim about its state file; this asks Azure.
+      - name: Confirm nothing is left running or open
+        if: always()
+        run: ./scripts/Confirm-Idle.sh

@@ -1,0 +1,12 @@
+directory:
+  - bootstrap
+  - infra
+  - .github/workflows
+framework:
+  - terraform
+  - github_actions
+quiet: true
+compact: true
+
+# Skips are written next to the resource they apply to (#checkov:skip=...),
+# each with its reason, so a skip cannot outlive the resource it excuses.

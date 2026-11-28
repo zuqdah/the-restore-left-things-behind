@@ -1,0 +1,192 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_VERSION: "1.16.3"
+
+jobs:
+  powershell:
+    name: Analyze and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install tooling
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck
+          Install-Module PSScriptAnalyzer -MinimumVersion 1.22.0 -Force
+
+      - name: Analyze
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module PSScriptAnalyzer -ErrorAction Stop
+
+          # A crashed or unloadable analyzer reports zero findings, which reads
+          # exactly like a clean scan. Assert it loaded before believing it.
+          if (-not (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue)) {
+            throw 'PSScriptAnalyzer did not load. A scan that cannot run must fail, not pass quietly.'
+          }
+
+          $results = @()
+          foreach ($tree in 'module', 'scripts') {
+            $results += Invoke-ScriptAnalyzer -Path $tree -Recurse -ErrorAction Stop
+          }
+          $results += Invoke-ScriptAnalyzer -Path tests -Recurse -ErrorAction Stop `
+            -ExcludeRule PSReviewUnusedParameter, PSUseDeclaredVarsMoreThanAssignments
+
+          if ($results.Count) {
+            $results | Format-Table -AutoSize RuleName, Severity, ScriptName, Line, Message |
+              Out-String -Width 200 | Write-Host
+            throw "PSScriptAnalyzer reported $($results.Count) issue(s)."
+          }
+          Write-Host 'PSScriptAnalyzer is clean.'
+
+      # Every judgement the drill makes -- how a template is filled, whether a
+      # target started clean, how each phase is graded and when a phase cannot
+      # be graded at all -- is a function of plain data and is tested here.
+      - name: Test
+        shell: pwsh
+        run: |
+          Import-Module Pester -MinimumVersion 5.5.0
+          $config = New-PesterConfiguration
+          $config.Run.Path = 'tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          $config.TestResult.Enabled = $true
+          $config.TestResult.OutputPath = 'testResults.xml'
+          Invoke-Pester -Configuration $config
+
+      - name: Check the shell scripts parse
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: test-results
+          path: testResults.xml
+          if-no-files-found: warn
+
+  # The whole drill, for free: build the estate on one SQL Server container,
+  # back it up, restore it on a second, and grade every phase against the same
+  # expectations.json the Azure drill uses. A plain SQL Server restore leaves
+  # the same things behind as a managed instance restore does, so this catches
+  # a broken script or a wrong prediction before any Azure run.
+  containers:
+    name: Restore between two SQL Server containers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Start the source and target SQL Servers
+        run: |
+          set -euo pipefail
+          SA_PASSWORD="$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c 30)aA1!"
+          echo "::add-mask::$SA_PASSWORD"
+          echo "SA_PASSWORD=$SA_PASSWORD" >> "$GITHUB_ENV"
+          docker run -d --name src -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$SA_PASSWORD" \
+            -e MSSQL_AGENT_ENABLED=true -e MSSQL_PID=Developer -p 14331:1433 \
+            mcr.microsoft.com/mssql/server:2022-latest >/dev/null
+          docker run -d --name tgt -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$SA_PASSWORD" \
+            -e MSSQL_AGENT_ENABLED=true -e MSSQL_PID=Developer -p 14332:1433 \
+            mcr.microsoft.com/mssql/server:2022-latest >/dev/null
+          for n in src tgt; do
+            for i in $(seq 1 60); do
+              if docker exec "$n" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -C -Q "SELECT 1" >/dev/null 2>&1; then
+                echo "$n ready"; break
+              fi
+              if [ "$i" = 60 ]; then docker logs "$n" | tail -20; exit 1; fi
+              sleep 2
+            done
+            docker exec "$n" mkdir -p /var/opt/mssql/backup
+          done
+
+      - name: Install the SqlServer module and build the CLR assembly
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module SqlServer -MinimumVersion 22.2.0 -Force -AllowClobber
+          dotnet build clr/RegexTools -c Release -nologo
+          if ($LASTEXITCODE) { throw 'The CLR assembly did not build.' }
+
+      - name: Build the source estate
+        shell: pwsh
+        run: |
+          $cred = [pscredential]::new('sa', (ConvertTo-SecureString $env:SA_PASSWORD -AsPlainText -Force))
+          ./scripts/Initialize-SourceEstate.ps1 -Server 'localhost,14331' -Credential $cred
+
+      - name: Back up the source and copy the backups to the target
+        shell: pwsh
+        run: |
+          $cred = [pscredential]::new('sa', (ConvertTo-SecureString $env:SA_PASSWORD -AsPlainText -Force))
+          ./scripts/Backup-SourceDatabase.ps1 -Server 'localhost,14331' -Credential $cred -Mode Disk
+          foreach ($db in 'AppDb', 'RefDb') {
+            docker cp "src:/var/opt/mssql/backup/$db.bak" "/tmp/$db.bak"
+            docker cp "/tmp/$db.bak" "tgt:/var/opt/mssql/backup/$db.bak"
+          }
+          docker exec -u 0 tgt chown -R mssql /var/opt/mssql/backup
+
+      - name: Restore on the target and measure
+        shell: pwsh
+        run: |
+          $cred = [pscredential]::new('sa', (ConvertTo-SecureString $env:SA_PASSWORD -AsPlainText -Force))
+          ./scripts/Invoke-RestoreDrill.ps1 -Target container -Server 'localhost,14332' -Credential $cred -Mode Disk `
+            -LinkedDataSource 'localhost' -LinkedProviderString 'Encrypt=yes;TrustServerCertificate=yes'
+
+      - name: Grade
+        shell: pwsh
+        run: ./scripts/Measure-Drill.ps1 -Target container -SkipSqlDatabase
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: container-drill-evidence
+          path: out/*.json
+          if-no-files-found: warn
+
+  terraform:
+    name: Terraform format, validate, lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Format
+        run: terraform fmt -check -recursive
+
+      - name: Validate
+        run: |
+          for d in bootstrap infra; do
+            terraform -chdir=$d init -backend=false -input=false
+            terraform -chdir=$d validate
+          done
+
+      - uses: terraform-linters/setup-tflint@v6
+
+      - name: Lint
+        run: |
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl"
+
+  security:
+    name: Checkov policy scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: bridgecrewio/checkov-action@v12
+        with:
+          config_file: .checkov.yaml

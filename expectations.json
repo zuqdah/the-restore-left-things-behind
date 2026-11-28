@@ -1,0 +1,42 @@
+{
+  "description": "Written before the first drill. Each phase predicts, for each check, whether it works or is broken; restore phases also predict that the restore itself reports success. The drill grades what it observes against this file and never edits it.",
+  "phases": {
+    "source": {
+      "login": "works",
+      "job": "works",
+      "linked": "works",
+      "clr": "works",
+      "crossdb": "works"
+    },
+    "restoredAppDb": {
+      "restore": "success",
+      "login": "broken",
+      "job": "broken",
+      "linked": "broken",
+      "clr": "broken",
+      "crossdb": "broken"
+    },
+    "restoredRefDb": {
+      "restore": "success",
+      "login": "broken",
+      "job": "broken",
+      "linked": "broken",
+      "clr": "broken",
+      "crossdb": "works"
+    },
+    "instanceScripted": {
+      "login": "works",
+      "job": "works",
+      "linked": "works",
+      "clr": "works",
+      "crossdb": "works"
+    }
+  },
+  "sqlDatabase": {
+    "restore": "refused",
+    "job": "refused",
+    "linked": "refused",
+    "clr": "refused",
+    "crossdb": "refused"
+  }
+}
