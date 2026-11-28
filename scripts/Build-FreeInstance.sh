@@ -140,7 +140,7 @@ if [ "$state" != "Stopped" ]; then
 fi
 
 # Evidence, without identifiers: what was built and what it costs.
-az sql mi show -g "$RG" -n "$name" --query "{name:name, pricingModel:pricingModel, state:state, edition:sku.tier, family:sku.family, vCores:vCores, storageSizeInGB:storageSizeInGB, isGeneralPurposeV2:isGeneralPurposeV2, licenseType:licenseType, publicDataEndpointEnabled:publicDataEndpointEnabled, backupStorageRedundancy:currentBackupStorageRedundancy}" -o json | tee "$out/instance.json"
+az sql mi show -g "$RG" -n "$name" --query "{name:name, pricingModel:pricingModel, state:state, edition:sku.tier, family:sku.family, vCores:vCores, storageSizeInGb:storageSizeInGb, isGeneralPurposeV2:isGeneralPurposeV2, licenseType:licenseType, publicDataEndpointEnabled:publicDataEndpointEnabled, backupStorageRedundancy:currentBackupStorageRedundancy}" -o json | tee "$out/instance.json"
 
 echo "instance=$name" >> "${GITHUB_OUTPUT:-/dev/null}"
 echo "$name is built, on the free offer, unscheduled and stopped."

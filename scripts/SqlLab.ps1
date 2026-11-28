@@ -5,7 +5,7 @@
 # grading is tested without a server and this file stays small.
 
 Set-StrictMode -Version Latest
-Import-Module (Join-Path $PSScriptRoot '..' 'module' 'RestoreAudit' 'RestoreAudit.psm1') -Force
+Import-Module (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'module', 'RestoreAudit', 'RestoreAudit.psm1') -Force
 
 function Get-SqlConnectionType {
     <#
@@ -167,18 +167,19 @@ function Get-DatabaseContent {
         What a restore brought with it: the database-level objects of AppDb.
     #>
     param([Parameter(Mandatory)] $Connection)
-    $probe = {
-        param($query)
-        try { (Invoke-LabSql -Connection $Connection -Script $query).Value }
-        catch { "error $((Get-SqlErrorInfo -ErrorRecord $_).Number)" }
+    $queries = [ordered]@{
+        Orders          = 'SELECT COUNT(*) FROM AppDb.dbo.Orders;'
+        UserPresent     = "SELECT COUNT(*) FROM AppDb.sys.database_principals WHERE name = N'app_reporting';"
+        AssemblyStored  = "SELECT COUNT(*) FROM AppDb.sys.assemblies WHERE name = N'RegexTools';"
+        FunctionPresent = "SELECT COUNT(*) FROM AppDb.sys.objects WHERE name = N'RegexIsMatch' AND type = 'FS';"
+        ViewPresent     = "SELECT COUNT(*) FROM AppDb.sys.views WHERE name = N'OrdersWithRegion';"
     }
-    [pscustomobject]@{
-        Orders        = & $probe 'SELECT COUNT(*) FROM AppDb.dbo.Orders;'
-        UserPresent   = & $probe "SELECT COUNT(*) FROM AppDb.sys.database_principals WHERE name = N'app_reporting';"
-        AssemblyStored = & $probe "SELECT COUNT(*) FROM AppDb.sys.assemblies WHERE name = N'RegexTools';"
-        FunctionPresent = & $probe "SELECT COUNT(*) FROM AppDb.sys.objects WHERE name = N'RegexIsMatch' AND type = 'FS';"
-        ViewPresent   = & $probe "SELECT COUNT(*) FROM AppDb.sys.views WHERE name = N'OrdersWithRegion';"
+    $contents = [ordered]@{}
+    foreach ($key in $queries.Keys) {
+        try { $contents[$key] = (Invoke-LabSql -Connection $Connection -Script $queries[$key]).Value }
+        catch { $contents[$key] = "error $((Get-SqlErrorInfo -ErrorRecord $_).Number)" }
     }
+    [pscustomobject]$contents
 }
 
 function Get-ClrAssembly {
@@ -186,7 +187,7 @@ function Get-ClrAssembly {
     .SYNOPSIS
         The built RegexTools assembly as a binary literal and its trust hash.
     #>
-    $path = Join-Path $PSScriptRoot '..' 'clr' 'RegexTools' 'bin' 'Release' 'net48' 'RegexTools.dll'
+    $path = Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'clr', 'RegexTools', 'bin', 'Release', 'net48', 'RegexTools.dll'
     if (-not (Test-Path $path)) { throw "RegexTools.dll is not built. Run: dotnet build clr/RegexTools -c Release" }
     $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $path))
     [pscustomobject]@{

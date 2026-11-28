@@ -40,9 +40,10 @@ function Get-FeatureCheck {
         an orphaned user is not an error, it is a zero where a one should be.
     #>
     [CmdletBinding()]
+    [OutputType([pscustomobject])]
     param()
 
-    @(
+    $checks = @(
         [pscustomobject]@{
             Name    = 'login'
             Meaning = 'AppDb user app_reporting is mapped to a server login that holds VIEW SERVER STATE'
@@ -94,6 +95,8 @@ SELECT CAST((SELECT COUNT(*) FROM AppDb.dbo.RollupLog) - @before AS nvarchar(10)
             Query   = 'SELECT CAST(COUNT(*) AS nvarchar(10)) AS v FROM AppDb.dbo.OrdersWithRegion;'
         }
     )
+    # Emitted one by one so the declared output type is the element, not an array.
+    $checks | ForEach-Object { $_ }
 }
 
 function Get-RefusalProbe {

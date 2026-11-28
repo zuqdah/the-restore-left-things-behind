@@ -22,21 +22,21 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SqlLab.ps1')
 
-$sqlDir = Join-Path $PSScriptRoot '..' 'sql'
+$sqlDir = Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'sql'
 $assembly = Get-ClrAssembly
 $reportingPassword = Get-RandomSecret
 Write-Status "Source: RegexTools.dll is $($assembly.Size) bytes."
 
-$open = { Open-LabConnection -Server $Server -Credential $Credential -TrustServerCertificate }
+$connArgs = @{ Server = $Server; Credential = $Credential; TrustServerCertificate = $true }
 
-$conn = & $open
+$conn = Open-LabConnection @connArgs
 try {
     Write-Status 'Creating AppDb and RefDb.'
     [void](Invoke-LabSql -Connection $conn -Script (Get-Content (Join-Path $sqlDir '10-databases.sql') -Raw))
 }
 finally { $conn.Dispose() }
 
-$conn = & $open
+$conn = Open-LabConnection @connArgs
 try {
     Write-Status 'Creating the instance-level objects: login, CLR trust, linked server, Agent job.'
     $instanceSql = Expand-SqlTemplate -Template (Get-Content (Join-Path $sqlDir '20-instance-objects.sql') -Raw) -Values @{
@@ -51,7 +51,7 @@ try {
 }
 finally { $conn.Dispose() }
 
-$conn = & $open
+$conn = Open-LabConnection @connArgs
 try {
     Write-Status 'Creating the database-level objects: user, assembly, function.'
     $dbSql = Expand-SqlTemplate -Template (Get-Content (Join-Path $sqlDir '30-database-objects.sql') -Raw) -Values @{
@@ -61,7 +61,7 @@ try {
 }
 finally { $conn.Dispose() }
 
-$conn = & $open
+$conn = Open-LabConnection @connArgs
 try {
     $results = @(Invoke-LabCheck -Connection $conn)
     $contents = Get-DatabaseContent -Connection $conn

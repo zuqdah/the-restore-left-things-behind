@@ -1,5 +1,5 @@
 BeforeAll {
-    Import-Module (Join-Path $PSScriptRoot '..' 'module' 'RestoreAudit' 'RestoreAudit.psm1') -Force
+    Import-Module (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'module', 'RestoreAudit', 'RestoreAudit.psm1') -Force
 
     function Get-TestResult {
         param([string]$Name, [bool]$Works, [string]$Reason = '')
@@ -13,7 +13,7 @@ BeforeAll {
         }
     }
 
-    $script:expectations = Get-Content (Join-Path $PSScriptRoot '..' 'expectations.json') -Raw | ConvertFrom-Json
+    $script:expectations = Get-Content (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'expectations.json') -Raw | ConvertFrom-Json
 }
 
 Describe 'Get-FeatureCheck' {
@@ -89,7 +89,7 @@ Describe 'Expand-SqlTemplate' {
     }
 
     It 'fills the real instance-objects template with the values the drill supplies' {
-        $template = Get-Content (Join-Path $PSScriptRoot '..' 'sql' '20-instance-objects.sql') -Raw
+        $template = Get-Content (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'sql', '20-instance-objects.sql') -Raw
         $values = @{
             ReportingPassword    = 'Abcdefgh1234aA1!'
             ReportingSid         = '0x01'

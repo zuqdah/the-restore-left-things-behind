@@ -10,13 +10,13 @@
 [CmdletBinding()]
 param(
     [string] $EvidenceDirectory = 'out',
-    [string] $ExpectationsPath = (Join-Path $PSScriptRoot '..' 'expectations.json'),
+    [string] $ExpectationsPath = (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'expectations.json'),
     [Parameter(Mandatory)] [string] $Target,
     [switch] $SkipSqlDatabase
 )
 
 $ErrorActionPreference = 'Stop'
-Import-Module (Join-Path $PSScriptRoot '..' 'module' 'RestoreAudit' 'RestoreAudit.psm1') -Force
+Import-Module (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'module', 'RestoreAudit', 'RestoreAudit.psm1') -Force
 
 $expectations = Get-Content $ExpectationsPath -Raw | ConvertFrom-Json
 

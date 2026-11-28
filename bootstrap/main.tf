@@ -59,6 +59,7 @@ resource "azurerm_storage_account" "tfstate" {
 }
 
 resource "azurerm_storage_container" "tfstate" {
+  #checkov:skip=CKV2_AZURE_21:Blob read logging would exceed the value of the state it records.
   name                  = "tfstate"
   storage_account_id    = azurerm_storage_account.tfstate.id
   container_access_type = "private"
@@ -95,6 +96,7 @@ resource "azurerm_storage_account" "backups" {
 }
 
 resource "azurerm_storage_container" "backups" {
+  #checkov:skip=CKV2_AZURE_21:Blob read logging would exceed the value of backups that live for minutes.
   name                  = "backups"
   storage_account_id    = azurerm_storage_account.backups.id
   container_access_type = "private"

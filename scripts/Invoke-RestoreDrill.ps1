@@ -36,16 +36,15 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SqlLab.ps1')
 
-$sqlDir = Join-Path $PSScriptRoot '..' 'sql'
+$sqlDir = Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'sql'
 
-$open = {
-    if ($Target -eq 'managed-instance') { Open-LabConnection -Server $Server -UseEntra }
-    else { Open-LabConnection -Server $Server -Credential $Credential -TrustServerCertificate }
-}
+# Connection arguments are fixed here, at script scope, from the parameters.
+$connArgs = if ($Target -eq 'managed-instance') { @{ Server = $Server; UseEntra = $true } }
+else { @{ Server = $Server; Credential = $Credential; TrustServerCertificate = $true } }
 
 function Invoke-Phase {
     param([string]$Name, $Restore, [string]$Precondition)
-    $conn = & $open
+    $conn = Open-LabConnection @connArgs
     try {
         $results = @(Invoke-LabCheck -Connection $conn)
         $contents = Get-DatabaseContent -Connection $conn
@@ -66,7 +65,7 @@ function Invoke-Restore {
     param([string]$Database)
     $from = if ($Mode -eq 'Disk') { "DISK = N'/var/opt/mssql/backup/$Database.bak'" } else { "URL = N'$ContainerUrl/$Prefix/$Database.bak'" }
     $started = Get-Date
-    $conn = & $open
+    $conn = Open-LabConnection @connArgs
     try {
         $run = Invoke-LabSql -Connection $conn -TimeoutSeconds 3600 -Script "RESTORE DATABASE [$Database] FROM $from;"
         # A managed instance can finish a restore after the statement returns.
@@ -102,7 +101,7 @@ function Invoke-Restore {
 }
 
 # ----------------------------------------------------------------- 1. clean
-$conn = & $open
+$conn = Open-LabConnection @connArgs
 try {
     Write-Status 'Returning the target to a clean slate.'
     [void](Invoke-LabSql -Connection $conn -TimeoutSeconds 1800 -Script (Get-Content (Join-Path $sqlDir '90-remove-lab-objects.sql') -Raw))
@@ -138,7 +137,7 @@ Invoke-Phase -Name 'restoredRefDb' -Restore $refRestore -Precondition $precondit
 
 # ------------------------------------------ 4. what the restore left behind
 $scriptError = ''
-$conn = & $open
+$conn = Open-LabConnection @connArgs
 try {
     Write-Status 'Running the instance-objects script on the target.'
     $assembly = Get-ClrAssembly
