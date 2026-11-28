@@ -72,7 +72,7 @@ function Invoke-Restore {
         # Success here means the database is ONLINE, not that RESTORE said so.
         $state = $null
         for ($i = 0; $i -lt 90; $i++) {
-            $state = @(Get-LabColumn $conn "SELECT state_desc FROM sys.databases WHERE name = N'$Database';")[0]
+            $state = Get-LabColumn $conn "SELECT state_desc FROM sys.databases WHERE name = N'$Database';" | Select-Object -First 1
             if ($state -eq 'ONLINE') { break }
             Start-Sleep -Seconds 20
         }

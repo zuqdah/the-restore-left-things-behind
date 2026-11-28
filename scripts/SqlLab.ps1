@@ -122,7 +122,8 @@ function Get-LabColumn {
     try {
         $values = [System.Collections.Generic.List[object]]::new()
         while ($reader.Read()) { $values.Add($reader.GetValue(0)) }
-        , @($values)
+        # Rows are emitted one by one; callers wrap with @() when they need a list.
+        $values
     }
     finally { $reader.Dispose() }
 }
@@ -152,12 +153,12 @@ function Get-LabInventory {
     #>
     param([Parameter(Mandatory)] $Connection)
     [pscustomobject]@{
-        Databases         = Get-LabColumn $Connection 'SELECT name FROM sys.databases;'
-        Jobs              = Get-LabColumn $Connection 'SELECT name FROM msdb.dbo.sysjobs;'
-        LinkedServers     = Get-LabColumn $Connection 'SELECT name FROM sys.servers WHERE is_linked = 1;'
-        Logins            = Get-LabColumn $Connection "SELECT name FROM sys.server_principals WHERE type IN ('S', 'U', 'G', 'E', 'X');"
-        TrustedAssemblies = Get-LabColumn $Connection 'SELECT description FROM sys.trusted_assemblies;'
-        ClrEnabled        = @(Get-LabColumn $Connection "SELECT CAST(value_in_use AS int) FROM sys.configurations WHERE name = 'clr enabled';")[0]
+        Databases         = @(Get-LabColumn $Connection 'SELECT name FROM sys.databases;')
+        Jobs              = @(Get-LabColumn $Connection 'SELECT name FROM msdb.dbo.sysjobs;')
+        LinkedServers     = @(Get-LabColumn $Connection 'SELECT name FROM sys.servers WHERE is_linked = 1;')
+        Logins            = @(Get-LabColumn $Connection "SELECT name FROM sys.server_principals WHERE type IN ('S', 'U', 'G', 'E', 'X');")
+        TrustedAssemblies = @(Get-LabColumn $Connection 'SELECT description FROM sys.trusted_assemblies;')
+        ClrEnabled        = Get-LabColumn $Connection "SELECT CAST(value_in_use AS int) FROM sys.configurations WHERE name = 'clr enabled';" | Select-Object -First 1
     }
 }
 
