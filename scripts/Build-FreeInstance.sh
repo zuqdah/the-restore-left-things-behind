@@ -13,6 +13,7 @@ set -euo pipefail
 
 : "${RG:?RG is not set}"
 : "${SUBNET_ID:?SUBNET_ID is not set}"
+: "${LOCATION:?LOCATION is not set}"
 : "${DEPLOYER_NAME:?DEPLOYER_NAME is not set}"
 : "${ARM_CLIENT_ID:?ARM_CLIENT_ID is not set}"
 
@@ -82,6 +83,7 @@ else
   az sql mi create \
     --resource-group "$RG" \
     --name "$name" \
+    --location "$LOCATION" \
     --subnet "$SUBNET_ID" \
     --pricing-model Freemium \
     --edition GeneralPurpose \

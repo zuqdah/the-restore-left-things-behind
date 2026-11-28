@@ -4,6 +4,12 @@ variable "resource_group_name" {
   default     = "rg-sqlmi-lab"
 }
 
+variable "location" {
+  description = "Region for every resource. Azure SQL refuses new servers in some regions per subscription; check the capabilities API before changing it."
+  type        = string
+  default     = "centralus"
+}
+
 variable "prefix" {
   description = "Short name used in every resource name."
   type        = string

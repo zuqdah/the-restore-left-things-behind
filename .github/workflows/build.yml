@@ -64,11 +64,15 @@ jobs:
             -backend-config="container_name=tfstate" \
             -backend-config="key=infra.tfstate"
           terraform -chdir=infra apply -input=false -auto-approve
-          echo "subnet_id=$(terraform -chdir=infra output -raw subnet_id)" >> "$GITHUB_OUTPUT"
+          {
+            echo "subnet_id=$(terraform -chdir=infra output -raw subnet_id)"
+            echo "location=$(terraform -chdir=infra output -raw location)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Managed instance on the free offer
         env:
           SUBNET_ID: ${{ steps.tf.outputs.subnet_id }}
+          LOCATION: ${{ steps.tf.outputs.location }}
         run: ./scripts/Build-FreeInstance.sh
 
       - uses: actions/upload-artifact@v5

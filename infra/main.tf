@@ -5,7 +5,10 @@ data "azurerm_resource_group" "lab" {
 }
 
 locals {
-  location = data.azurerm_resource_group.lab.location
+  # Resources take their region from var.location, not from the resource
+  # group: on this subscription Azure SQL refuses new servers in East US 2,
+  # where the group lives, and accepts them in Central US.
+  location = var.location
   tags     = { workload = "the-restore-left-things-behind" }
 }
 
@@ -106,6 +109,10 @@ resource "azurerm_network_security_rule" "runner" {
 # ---------------------------------------------------------------------------
 
 resource "random_string" "server" {
+  # A failed create reserves the server name in that region; a new region
+  # needs a new name, so the suffix is keyed on the location.
+  keepers = { location = var.location }
+
   length  = 6
   lower   = true
   upper   = false

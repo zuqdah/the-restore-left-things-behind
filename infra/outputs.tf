@@ -12,3 +12,8 @@ output "comparison_database" {
   description = "Name of the comparison database, or empty when it does not exist."
   value       = var.comparison_database ? azurerm_mssql_database.comparison[0].name : ""
 }
+
+output "location" {
+  description = "Region of every lab resource; the managed instance is created here too."
+  value       = var.location
+}
