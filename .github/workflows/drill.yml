@@ -119,6 +119,12 @@ jobs:
           $cred = [pscredential]::new('sa', (ConvertTo-SecureString $env:SA_PASSWORD -AsPlainText -Force))
           ./scripts/Initialize-SourceEstate.ps1 -Server 'localhost,14331' -Credential $cred
 
+      # Starting the instance takes about twenty minutes -- longer than the
+      # GitHub token azure/login exchanged at the start stays valid. The first
+      # drill failed here with AADSTS700024 for exactly that reason.
+      - name: Refresh the Azure CLI sign-in
+        run: ./scripts/az-login.sh
+
       # A user delegation SAS: signed by this run's Entra identity, scoped to
       # the backups container, gone in two hours. Shared keys are disabled on
       # the account, so no other kind of SAS can exist.
@@ -154,6 +160,10 @@ jobs:
           ./scripts/Invoke-RestoreDrill.ps1 -Target managed-instance -Server "tcp:$public,3342" -Mode Url `
             -ContainerUrl $env:CONTAINER_URL -Prefix $env:PREFIX `
             -LinkedDataSource $env:MI_FQDN -LinkedProviderString 'Encrypt=yes'
+
+      - name: Refresh the Azure CLI sign-in
+        if: always() && steps.open.outcome == 'success'
+        run: ./scripts/az-login.sh
 
       - name: Try the same features on Azure SQL Database
         if: always() && steps.open.outcome == 'success'
