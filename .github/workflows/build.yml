@@ -1,0 +1,79 @@
+name: Build
+
+# Manual only, and normally run once. It builds the network, the comparison
+# server and the managed instance on the free offer, then leaves the instance
+# stopped with no schedule. Running it again re-checks the instance (pricing
+# model, schedule, state) and changes nothing that is already right.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+# One job at a time may touch the instance: Build, Drill and Keep stopped
+# share this group, so a nightly stop can never land in the middle of a drill.
+concurrency:
+  group: instance
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_VERSION: "1.16.3"
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  RG: rg-sqlmi-lab
+  DEPLOYER_NAME: ${{ vars.DEPLOYER_NAME }}
+  TF_VAR_deployer_name: ${{ vars.DEPLOYER_NAME }}
+
+jobs:
+  build:
+    name: Build the network and the free managed instance
+    runs-on: ubuntu-latest
+    environment: lab
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Mask identifiers
+        run: |
+          echo "::add-mask::${{ secrets.AZURE_TENANT_ID }}"
+          echo "::add-mask::${{ secrets.AZURE_CLIENT_ID }}"
+          echo "::add-mask::${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Network and comparison server
+        id: tf
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra init -input=false \
+            -backend-config="resource_group_name=rg-sqlmi-tfstate" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_ACCOUNT }}" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=infra.tfstate"
+          terraform -chdir=infra apply -input=false -auto-approve
+          echo "subnet_id=$(terraform -chdir=infra output -raw subnet_id)" >> "$GITHUB_OUTPUT"
+
+      - name: Managed instance on the free offer
+        env:
+          SUBNET_ID: ${{ steps.tf.outputs.subnet_id }}
+        run: ./scripts/Build-FreeInstance.sh
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: build-evidence
+          path: out/*.json
+          if-no-files-found: warn
