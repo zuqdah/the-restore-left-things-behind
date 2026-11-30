@@ -161,6 +161,12 @@ Then, from the Actions tab:
 | Comparison database | Basic, about **$0.007 an hour**, created at the start of a drill and deleted at the end. |
 | Storage and network | Under a cent: Terraform state, backups that live for minutes, and a VNet, NSG and route table that are not billed. |
 
+**Measured, from Cost Management:** the build and both drills on 28 November
+billed **$0.0203** — $0.0201 of it the comparison database. The managed
+instance billed nothing that day: there is no Managed Instance line at all.
+On 29 November, a full day with the instance kept stopped, the lab's resource
+group billed **$0.00**.
+
 **The one way this could cost real money** is an instance created without the
 free offer: about $0.61 an hour for compute alone. The build passes
 `--pricing-model Freemium`, reads the pricing model back the moment the
